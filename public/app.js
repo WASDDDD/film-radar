@@ -30,8 +30,9 @@ function rememberVod(rows) {
 for (const x of Object.values(vodStore)) if (x?.id && x.media?.length) items.set(x.id, x);
 for (const x of imports) items.set(x.id,x);
 let scraped = [], scrapedDone = false;
-let scrapedFilter = {category:'all', region:'all', quality:'all', sort:'default'};
+let scrapedFilter = {category:'all', region:'all', quality:'hd', sort:'default'};   // quality:'hd' 默认屏蔽 1080P 以下
 let scrapedFacets = {category:{}, region:{}};
+let scrapedTotals = {hd:0, all:0};   // 服务端给的全库高清/全部条数，用于画质 chip 上的数字
 // 片库可能上万条：按当前筛选条件分页拉取，记住拉到第几页，翻页只追加不重拉。
 let scrapedPages = {loaded: 0, total: 1, busy: false};
 let scrapedQueue = Promise.resolve();                 // 串行化：切换分类时等上一轮拉完，别互相踩
@@ -51,6 +52,7 @@ async function pullScraped(pages, reset) {
       const d = await json(`api/scrape-browse?${params}`, 20000);
       scrapedPages.total = d.pages || 1;
       if (d.facets) scrapedFacets = d.facets;
+      if (Number.isFinite(d.hdTotal)) { scrapedTotals = {hd: d.hdTotal, all: d.allTotal}; }
       const rows = (d.items || []).filter(x => x.id && x.media?.length);
       for (const x of rows) { if (!items.has(x.id)) { scraped.push(x); items.set(x.id, x); } }
       scrapedPages.loaded = page;
@@ -317,14 +319,17 @@ function renderHome() {
   const matchFacet = x =>
     (scrapedFilter.category === 'all' || categoryOf(x) === scrapedFilter.category) &&
     (scrapedFilter.region === 'all' || x.region === scrapedFilter.region) &&
-    (scrapedFilter.quality !== '1080' || isHd(x));
+    (scrapedFilter.quality === 'all' || isHd(x) || !x.vod);   // 默认只出 1080P+；站内自有/官方条目没有上游分辨率，照常显示
   const pool = [...new Map([...imports,...catalog,...scraped].filter(x=>availability(x) === 'open' && (filter !== 'series' || x.kind === 'tv') && matchFacet(x)).map(x=>[x.id,x])).values()];
   // 高清优先：不论哪种排序，1080P+ 都排在低清前面（低清不再占第一屏），同档内再按所选方式排。
   if (scrapedFilter.sort === 'newest') pool.sort((a,b)=>tier(b)-tier(a)||((Number(b.year)>2027?0:Number(b.year))||0)-((Number(a.year)>2027?0:Number(a.year))||0));
   else if (scrapedFilter.sort === 'rating') pool.sort((a,b)=>tier(b)-tier(a)||(Number(b.score)||0)-(Number(a.score)||0));
   else if (scrapedFilter.sort === 'episodes') pool.sort((a,b)=>tier(b)-tier(a)||(b.media?.length||0)-(a.media?.length||0));
   else pool.sort((a,b)=>tier(b)-tier(a)||pixels(b)-pixels(a)||String(b.year||'').localeCompare(String(a.year||'')));
-  const count = Math.max([...catalog,...scraped].filter(x=>availability(x) === 'open').length, (scrapeState.items || 0) + catalog.filter(x=>availability(x) === 'open' && !x.vod).length);
+  // 顶部「站内正片 N」按当前画质档统计：屏蔽低清时用服务端 hdTotal，否则用全部条数。
+  const officialN = catalog.filter(x=>availability(x) === 'open' && !x.vod).length;
+  const scrapedN = scrapedFilter.quality === 'all' ? (scrapedTotals.all || scrapeState.items || 0) : (scrapedTotals.hd || 0);
+  const count = Math.max([...catalog,...scraped].filter(x=>availability(x) === 'open').length, officialN + scrapedN);
   const cats = [['all','全部'],['剧集','剧集'],['电影','电影'],['动漫','动漫'],['综艺','综艺'],['纪录','纪录'],['体育','体育']];
   const regions = [['all','全部地区'],['中国','国产'],['欧美','欧美'],['日本','日本'],['韩国','韩国'],['台湾','台湾'],['香港','香港'],['亚洲其他','其他']];
   // 服务端 facets 覆盖整个片库；本地目录（官方 72 部）没进刮削库，再单独加上。
@@ -341,7 +346,7 @@ function renderHome() {
   $('home-filters').innerHTML = filters.map(([id,label])=>chip(id === 'open' ? `${label} ${count}` : label,'filter',id,id === filter)).join('')
     + `<div class="facet-row" id="home-category">${cats.map(([id,label])=>{ const n = id === 'all' ? ` ${Object.values(catCount).reduce((a,b)=>a+b,0)}` : ` ${catCount[id] || 0}`; return chip(label + n,'scrape-category',id,scrapedFilter.category === id); }).join('')}</div>`
     + `<div class="facet-row" id="home-region">${regions.map(([id,label])=>{ const n = id === 'all' ? ` ${Object.values(regCount).reduce((a,b)=>a+b,0)}` : ` ${regCount[id] || 0}`; return chip(label + n,'scrape-region',id,scrapedFilter.region === id); }).join('')}</div>`
-    + `<div class="facet-row" id="home-quality">${[['all','全部画质'],['1080','仅高清 1080P+']].map(([id,label])=>chip(label,'scrape-quality',id,scrapedFilter.quality === id)).join('')}</div>`
+    + `<div class="facet-row" id="home-quality">${[['hd',`仅高清 1080P+ ${scrapedTotals.hd}`],['all',`含低清 ${scrapedTotals.all}`]].map(([id,label])=>chip(label,'scrape-quality',id,scrapedFilter.quality === id)).join('')}</div>`
     + `<div class="facet-row" id="home-sort">${[['default','综合排序'],['newest','最新上映'],['rating','评分最高'],['episodes','集数最多']].map(([id,label])=>chip(label,'scrape-sort',id,scrapedFilter.sort === id)).join('')}</div>`;
   const key = filter === 'preview' ? 'trailer' : 'full';
   const shown = pool.slice(0, homeShown);
@@ -413,7 +418,9 @@ function renderSearch() {
   const results = mode === 'all' ? all : all.filter(x=>availability(x) === mode);
   const note = $('search-playback-note');
   note.hidden = !searchState;
-  note.textContent = totals.open ? `已核验 ${totals.open} 部完整片源，可直接在站内播放；片长与清单在播放前再次校验。` : searchState?.pending ? '正在向公开片库检索并核验完整清单…' : '这部暂未找到通过核验的完整片源，因此不展示无效结果。可换用正式片名、去掉季数再试。';
+  note.textContent = searchState?.lowFallback
+    ? `这部片各来源只有 1080P 以下画质${searchState.blockedLow ? `（已屏蔽 ${searchState.blockedLow} 条低清线路）` : ''}，按「屏蔽低清」设置暂不展示。想看低清版可在首页切到「含低清」。`
+    : totals.open ? `已核验 ${totals.open} 部完整片源（均为 1080P 及以上），可直接在站内播放；片长与清单在播放前再次校验。` : searchState?.pending ? '正在向公开片库检索并核验完整清单…' : '这部暂未找到 1080P 及以上的完整片源，因此不展示低清结果。可换用正式片名、去掉季数再试。';
   renderMiyo();
   $('search-filters').hidden = true;
   $('search-filters').innerHTML = [['open','完整可播'],['all','全部资料'],['official','官方资料'],['online','待检测来源'],['candidate',availabilityLabel.candidate],['checked',availabilityLabel.checked],['unchecked',availabilityLabel.unchecked]]
@@ -421,7 +428,7 @@ function renderSearch() {
   const grid = cards(results);
   if ($('search-grid').dataset.sig !== grid) { $('search-grid').innerHTML = grid; $('search-grid').dataset.sig = grid; scheduleDouban(); }
   $('search-empty').hidden = !!results.length;
-  $('search-empty').innerHTML = !searchState ? empty('search','搜索片名或关键词') : searchState.pending ? empty('search','正在检索完整片源…') : empty('search','暂无完整可播放源');
+  $('search-empty').innerHTML = !searchState ? empty('search','搜索片名或关键词') : searchState.pending ? empty('search','正在检索完整片源…') : searchState.lowFallback ? empty('search','这部只有 1080P 以下画质，已按设置屏蔽') : empty('search','暂无 1080P 以上的完整可播放源');
   $('source-status').textContent = searchState ? `${totals.open} 部完整可播${searchState.pending ? ' · 正在继续检索…' : ''}${searchState.vod ? ` · 片库：${searchState.vod}` : ''}` : '';
 }
 function setView(next) {
@@ -488,10 +495,12 @@ async function search(q) {
   searchState = {q,results:local,pending:true,tencent:location.protocol === 'file:' ? '' : '查询中',vod:location.protocol === 'file:' ? '' : '查询中',online:location.protocol === 'file:' ? '' : '查询中',tv:'查询中',imdb:location.protocol === 'file:' ? '' : '查询中',tmdb:''}; setView('search');
   function update(key,label,rows) { if (token !== searchToken) return; searchState[key] = label; searchState.results = merge(searchState.results,rows).sort((a,b)=>Number(normalize(b.title).includes(term))-Number(normalize(a.title).includes(term)) || Number(!!full(b))-Number(!!full(a)) || Number(!!b.officialProvider)-Number(!!a.officialProvider)); if (view === 'search') renderSearch(); }
   await Promise.all([
-    location.protocol === 'file:' ? null : json(`api/vod-search?${new URLSearchParams({q})}`,30000).then(data=>{
+    location.protocol === 'file:' ? null : json(`api/vod-search?${new URLSearchParams({q, ...(scrapedFilter.quality === 'all' ? {low:'1'} : {})})}`,30000).then(data=>{
       const rows = (data.items || []).filter(x=>x.media?.length);
       rememberVod(rows);
-      update('vod',rows.length ? `${rows.length} 部完整片源` : '无完整片源',rows);
+      // 默认屏蔽 1080P 以下；全部来源都只有低清时才退回并提示，免得用户以为搜不到。
+      if (token === searchToken) { searchState.lowFallback = !!data.lowFallback; searchState.blockedLow = data.blockedLow || 0; }
+      update('vod',rows.length ? `${rows.length} 部完整片源${data.lowFallback ? '（仅低清）' : ''}` : '无完整片源',rows);
     }).catch(()=>update('vod','暂不可用',[])),
     location.protocol === 'file:' ? null : json(`api/library?${new URLSearchParams({q,limit:48})}`,16000).then(data=>update('online',`${data.total} 条目录`,data.items || [])).catch(()=>update('online','暂不可用',[])),
     json(`https://api.tvmaze.com/search/shows?${new URLSearchParams({q})}`).then(rows=>update('tv','已搜索',rows.slice(0,24).map(fromTV))).catch(()=>update('tv','暂不可用',[])),

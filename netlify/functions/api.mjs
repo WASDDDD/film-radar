@@ -91,7 +91,8 @@ export async function handler(event) {
     if (route === 'vod-search') {
       const q = (params.q || '').trim();
       if (!q || q.length > 60) return json(400, { error: '请输入 1–60 字的片名' });
-      try { return json(200, await searchVod(q)); }
+      const allowLow = params.low === '1';   // 默认屏蔽 1080P 以下
+      try { return json(200, await searchVod(q, { allowLow })); }
       catch (error) { console.error('vod-search:', error.message); return json(502, { error: '片源检索暂不可用，请稍后重试' }); }
     }
 
@@ -139,9 +140,9 @@ export async function handler(event) {
 
     if (route === 'scrape-browse') {
       const q = (params.q || '').trim(), kind = params.kind || 'all';
-      const category = params.category || 'all', region = params.region || 'all', quality = params.quality || 'all';
+      const category = params.category || 'all', region = params.region || 'all', quality = params.quality || 'hd';   // 默认只出 1080P+
       const page = Number(params.page || 1), limit = Number(params.limit || 24);
-      if (q.length > 60 || !['all', 'movie', 'tv'].includes(kind) || !CATEGORIES.includes(category) || region.length > 12 || !['all', '1080'].includes(quality) || !Number.isSafeInteger(page) || page < 1 || page > 10000 || !Number.isSafeInteger(limit) || limit < 1 || limit > 48) return json(400, { error: '片库查询参数无效' });
+      if (q.length > 60 || !['all', 'movie', 'tv'].includes(kind) || !CATEGORIES.includes(category) || region.length > 12 || !['all', 'hd', '1080'].includes(quality) || !Number.isSafeInteger(page) || page < 1 || page > 10000 || !Number.isSafeInteger(limit) || limit < 1 || limit > 48) return json(400, { error: '片库查询参数无效' });
       return json(200, browse({ q, kind, category, region, quality, page, limit }));
     }
 
