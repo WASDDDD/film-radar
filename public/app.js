@@ -30,11 +30,6 @@ function rememberVod(rows) {
 for (const x of Object.values(vodStore)) if (x?.id && x.media?.length) items.set(x.id, x);
 for (const x of imports) items.set(x.id,x);
 let scraped = [], scrapedDone = false;
-// 静态部署版没有后台刮削器，但有「继续刮削」：每次点一下现抓一页、现场核验，增量存在本机。
-const extraKey = 'film-radar.extra.v1', cursorKey = 'film-radar.scrape.cursor.v1';
-let extras = stored(extraKey, []);
-let scrapeCursor = localStorage.getItem(cursorKey) || '0:2';
-for (const x of extras) if (x?.id && x.media?.length) { items.set(x.id, x); scraped.push(x); }
 let scrapedFilter = {category:'all', region:'all', quality:'all', sort:'default'};
 let scrapedFacets = {category:{}, region:{}};
 // 片库可能上万条：按当前筛选条件分页拉取，记住拉到第几页，翻页只追加不重拉。
@@ -240,20 +235,16 @@ async function refreshScrape() {
 }
 function renderScrape() {
   const s = scrapeState;
-  // 静态部署版没有后台刮削器：片库随包发布，按钮改成「继续刮削」——点一下现抓一页、现场核验。
-  const pct = s.static ? 100 : s.cap ? Math.min(100, Math.round(s.items / s.cap * 100)) : (s.running ? 100 : 0);
+  const pct = s.cap ? Math.min(100, Math.round(s.items / s.cap * 100)) : (s.running ? 100 : 0);
   const panel = $('scrape-panel'); if (!panel) return;
-  $('scrape-title').textContent = s.static
-    ? (extras.length ? `片库已发布 · 本机 +${extras.length}` : '片库已发布')
-    : s.running ? '片库刮削中' : (s.items ? '片库刮削已暂停' : '片库刮削待启动');
-  const toggle = $('scrape-toggle');
-  if (toggle && !toggle.dataset.busy) toggle.textContent = s.static ? '继续刮削' : s.running ? '暂停' : '继续';
+  $('scrape-title').textContent = s.running ? '片库刮削中' : (s.items ? '片库刮削已暂停' : '片库刮削待启动');
+  $('scrape-toggle').textContent = s.running ? '暂停' : '继续';
   const bar = panel.querySelector('.scrape-bar'); if (bar) bar.classList.toggle('idle', !s.running);
   $('scrape-fill').style.width = pct + '%';
   const mins = s.elapsed ? Math.max(1, Math.round(s.elapsed / 60)) : 0;
   $('scrape-stats').innerHTML = [
-    `<span>已入库 <b>${(s.static ? s.items + extras.length : s.items)}</b> 部${s.cap ? ` / ${s.cap}` : ''}</span>`,
-    s.static ? (extras.length ? `<span>本机扩充 <b>${extras.length}</b></span>` : '<span>点右侧「继续刮削」可现抓新片</span>') : `<span>本轮新增 <b>${s.added || 0}</b></span>`,
+    `<span>已入库 <b>${s.items}</b> 部${s.cap ? ` / ${s.cap}` : ''}</span>`,
+    `<span>本轮新增 <b>${s.added || 0}</b></span>`,
     s.rate ? `<span>速度 <b>${s.rate}</b> 部/分</span>` : '',
     s.running && mins ? `<span>已运行 <b>${mins}</b> 分钟</span>` : '',
     s.lastError ? `<span title="${esc(s.lastError)}">上游异常已跳过</span>` : '',
@@ -264,28 +255,47 @@ function renderScrape() {
     .map(([k,v])=>`<span>${esc(names[k] || k)} <b>${v}</b></span>`).join('')
     + Object.entries(s.kinds || {}).map(([k,v])=>`<span>${esc(kinds[k] || k)} <b>${v}</b></span>`).join('');
 }
-// 静态版「继续刮削」：一次请求抓一页上游片单、核验几条，通过的存在本机并立刻进首页。
-async function scrapeSome() {
-  const btn = $('scrape-toggle');
-  if (!btn || btn.dataset.busy) return;
-  btn.dataset.busy = '1'; btn.textContent = '刮削中…';
-  try {
-    const data = await json(`api/scrape-more?cursor=${encodeURIComponent(scrapeCursor)}&take=3`, 24000);
-    if (data.cursor) { scrapeCursor = data.cursor; try { localStorage.setItem(cursorKey, data.cursor); } catch {} }
-    const fresh = (data.items || []).filter(x => x?.id && x.media?.length && !items.has(x.id));
-    for (const x of fresh) { extras.push(x); items.set(x.id, x); scraped.push(x); }
-    if (extras.length > 400) extras = extras.slice(-400);
-    try { localStorage.setItem(extraKey, JSON.stringify(extras)); } catch {}
-    toast(fresh.length ? `已收入 ${fresh.length} 部可播放影片` : '这一页没有新的可播放影片，再点一次继续翻');
-  } catch (e) {
-    toast(e.message || '刮削失败，稍后再试');
-  } finally {
-    delete btn.dataset.busy;
-    btn.textContent = '继续刮削';
-    renderScrape(); 
-    if (view === 'home') renderHome();
-  }
+let accessState = {running:false, healthy:false, publicUrl:'', lastUrl:'', lanUrl:'', localUrl:'', uptime:0, error:''};
+async function refreshAccess() {
+  try { accessState = {...accessState, ...(await json('api/tunnel-status', 8000))}; } catch (e) {}
+  renderAccess();
 }
+function renderAccess() {
+  const a = accessState; if (!$('access-panel')) return;
+  const url = a.running ? a.publicUrl : '';
+  const state = $('access-state');
+  state.textContent = a.running ? (a.healthy ? '公网在线' : (url ? '地址无响应' : '正在获取地址…')) : '未开启';
+  state.classList.toggle('on', Boolean(a.running && a.healthy));
+  state.classList.toggle('warn', Boolean(a.running && !a.healthy));
+  $('access-toggle').textContent = a.running ? '停止' : '启动';
+  $('access-toggle').classList.toggle('active', Boolean(a.running));
+  const copy = value => `<button type="button" class="chip small" data-action="access-copy" data-value="${esc(value)}">复制</button>`;
+  const row = (label, value, withCopy) => `<div class="access-row"><span class="access-label">${label}</span><code>${esc(value)}</code>${withCopy ? copy(value) : ''}</div>`;
+  const mins = a.uptime ? Math.max(1, Math.round(a.uptime / 60)) : 0;
+  $('access-body').innerHTML = [
+    a.running && url ? row('公网', url, true) : '',
+    a.lanUrl ? row('局域网', a.lanUrl, true) : '',
+    a.error && a.running === false ? `<p class="access-note">${esc(a.error)}</p>` : '',
+    !a.running && a.lastUrl ? `<p class="access-note">上次地址已失效：${esc(a.lastUrl)}</p>` : '',
+    a.running
+      ? `<p class="access-note">已运行 ${mins || 1} 分钟 · 公网访客可以浏览与播放，不能开关隧道或控制刮削。</p>`
+      : `<p class="access-note">点「启动」申请一个随机的 trycloudflare.com 地址，隧道停止后立即失效。</p>`,
+  ].filter(Boolean).join('');
+}
+async function toggleAccess() {
+  const on = !accessState.running;
+  $('access-toggle').textContent = on ? '启动中…' : '停止中…';
+  try { accessState = {...accessState, ...(await json(on ? 'api/tunnel-start' : 'api/tunnel-stop', 45000))}; }
+  catch (e) { toast(e.message || '隧道操作失败'); }
+  renderAccess();
+}
+async function copyAddress(value) {
+  try { await navigator.clipboard.writeText(value); toast('地址已复制'); }
+  catch (e) { toast('复制失败，请长按地址手动复制'); }
+}
+refreshAccess();
+setInterval(refreshAccess, 6000);
+
 async function toggleScrape() {
   const on = !scrapeState.running;
   $('scrape-toggle').textContent = on ? '启动中…' : '暂停中…';
@@ -301,14 +311,19 @@ function renderHome() {
   // 官方片库条目没有上游分类，按类型粗分；选了地区时只保留有地区信息的条目。
   const categoryOf = x => x.category || (x.kind === 'tv' ? '剧集' : '电影');
   const isHd = x => Math.min(x.width || 0, x.height || 0) >= 1060;
+  const pixels = x => (x.width || 0) * (x.height || 0);
+  // 画质档位：4K/1440P/1080P 记为 3 档以上，720P=2、480P=1、更低=0，用于「高清优先」排序。
+  const tier = x => { const s = Math.min(x.width || 0, x.height || 0), l = Math.max(x.width || 0, x.height || 0); return l >= 3400 ? 5 : l >= 2400 ? 4 : s >= 1060 ? 3 : s >= 700 ? 2 : s >= 480 ? 1 : 0; };
   const matchFacet = x =>
     (scrapedFilter.category === 'all' || categoryOf(x) === scrapedFilter.category) &&
     (scrapedFilter.region === 'all' || x.region === scrapedFilter.region) &&
     (scrapedFilter.quality !== '1080' || isHd(x));
   const pool = [...new Map([...imports,...catalog,...scraped].filter(x=>availability(x) === 'open' && (filter !== 'series' || x.kind === 'tv') && matchFacet(x)).map(x=>[x.id,x])).values()];
-  if (scrapedFilter.sort === 'newest') pool.sort((a,b)=>((Number(b.year)>2027?0:Number(b.year))||0)-((Number(a.year)>2027?0:Number(a.year))||0));
-  else if (scrapedFilter.sort === 'rating') pool.sort((a,b)=>(Number(b.score)||0)-(Number(a.score)||0));
-  else if (scrapedFilter.sort === 'episodes') pool.sort((a,b)=>(b.media?.length||0)-(a.media?.length||0));
+  // 高清优先：不论哪种排序，1080P+ 都排在低清前面（低清不再占第一屏），同档内再按所选方式排。
+  if (scrapedFilter.sort === 'newest') pool.sort((a,b)=>tier(b)-tier(a)||((Number(b.year)>2027?0:Number(b.year))||0)-((Number(a.year)>2027?0:Number(a.year))||0));
+  else if (scrapedFilter.sort === 'rating') pool.sort((a,b)=>tier(b)-tier(a)||(Number(b.score)||0)-(Number(a.score)||0));
+  else if (scrapedFilter.sort === 'episodes') pool.sort((a,b)=>tier(b)-tier(a)||(b.media?.length||0)-(a.media?.length||0));
+  else pool.sort((a,b)=>tier(b)-tier(a)||pixels(b)-pixels(a)||String(b.year||'').localeCompare(String(a.year||'')));
   const count = Math.max([...catalog,...scraped].filter(x=>availability(x) === 'open').length, (scrapeState.items || 0) + catalog.filter(x=>availability(x) === 'open' && !x.vod).length);
   const cats = [['all','全部'],['剧集','剧集'],['电影','电影'],['动漫','动漫'],['综艺','综艺'],['纪录','纪录'],['体育','体育']];
   const regions = [['all','全部地区'],['中国','国产'],['欧美','欧美'],['日本','日本'],['韩国','韩国'],['台湾','台湾'],['香港','香港'],['亚洲其他','其他']];
@@ -317,10 +332,6 @@ function renderHome() {
     const out = {...(scrapedFacets[key] || {})};
     for (const x of catalog) {
       if (availability(x) !== 'open' || x.vod) continue;
-      const v = key === 'category' ? categoryOf(x) : x.region;
-      if (v) out[v] = (out[v] || 0) + 1;
-    }
-    for (const x of extras) {
       const v = key === 'category' ? categoryOf(x) : x.region;
       if (v) out[v] = (out[v] || 0) + 1;
     }
@@ -345,7 +356,7 @@ function renderOnline() {
   const s = onlineState;
   $('online-filters').innerHTML = [['all','全部来源'],['cntv','央视完整节目'],['commons','开放电影']].map(([id,label])=>chip(label,'online-provider',id,s.provider === id)).join('');
   $('online-status').textContent = s.pending ? '正在连接在线片库…' : s.error || `${s.total} 条公开目录 · 点播时核验 · 第 ${s.page} / ${s.pages || 1} 页${s.stale ? ' · 离线目录快照' : ''}${s.note ? ' · '+s.note : ''}`;
-  $('online-grid').innerHTML = cards(s.items); scheduleDouban();
+  $('online-grid').innerHTML = cards(s.items); scheduleDouban()
   $('online-empty').hidden = !!s.items.length || s.pending;
   $('online-empty').innerHTML = empty('search',s.error ? '片库暂时未连接' : '此片库没有匹配结果',s.error ? '可重试连接；下方已验证片库仍可使用。' : '此处仅检索央视与开放电影片库，其他电影、剧集或综艺请搜索全部影视。') + (s.q ? `<div class="source-row">${chip('搜索全部影视','query',s.q)}</div>` : '');
   $('online-pager').innerHTML = `<button class="button outline" data-action="online-page" data-value="${s.page-1}"${s.pending || s.page <= 1 ? ' disabled' : ''}>上一页</button><span>${s.page} / ${s.pages || 1}</span><button class="button outline" data-action="online-page" data-value="${s.page+1}"${s.pending || s.page >= s.pages ? ' disabled' : ''}>下一页</button><button class="button outline" data-action="online-retry">刷新</button>`;
@@ -367,7 +378,7 @@ function renderLibrary() {
   $('list-tabs').innerHTML = lists.map(l => chip(l.name,'list',l.id,l === list)).join('') + (list && list.id !== 'saved' ? iconButton('edit','重命名片单',list.id,'small') : '');
   const visible = list ? list.entries.map(restore).filter(x=>availability(x) === 'open') : [];
   $('list-notice').textContent = list ? `完整可播 ${visible.length} 部` : '';
-  $('library-grid').innerHTML = cards(visible); scheduleDouban();
+  $('library-grid').innerHTML = cards(visible); scheduleDouban()
   $('library-empty').hidden = !!visible.length;
   $('library-empty').innerHTML = empty('bookmark','片单里还没有影片');
 }
@@ -769,7 +780,9 @@ document.addEventListener('click',event=>{
       else renderHome();
       break;
     }
-    case 'scrape-toggle': if (scrapeState.static) scrapeSome(); else toggleScrape(); break;
+    case 'scrape-toggle': toggleScrape(); break;
+    case 'access-toggle': toggleAccess(); break;
+    case 'access-copy': copyAddress(b.dataset.value || ''); break;
     case 'scrape-category': pickScrapedFilter('category', id); break;
     case 'scrape-region': pickScrapedFilter('region', id); break;
     case 'scrape-quality': pickScrapedFilter('quality', id); break;
