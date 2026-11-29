@@ -81,7 +81,7 @@ const snapshot = ({id,title,original,year,kind,genres,poster,summary,score,offic
 for (const h of history) if (h.item && !items.has(h.id)) items.set(h.id,h.item);
 const resumeSnap = (x, key) => {
   const s = snapshot(x);
-  s.vod = !!x.vod; s.resolution = x.resolution; s.width = x.width; s.height = x.height; s.area = x.area; s.lang = x.lang; s.director = x.director;
+  s.vod = !!x.vod; s.resolution = x.resolution; s.bitrate = x.bitrate; s.width = x.width; s.height = x.height; s.area = x.area; s.lang = x.lang; s.director = x.director;
   s.media = (x.media || []).filter(m => m.key === key).concat((x.media || []).filter(m => m.key !== key).slice(0, 5));
   return s;
 };
@@ -117,7 +117,17 @@ function picture(x, key = 'full') {
   const label = state === 'failed' ? '上次播放失败' : x.online ? state === 'decoded' ? '本次已起播' : '待检测片源' : x.officialProvider ? availabilityLabel.official : key === 'trailer' && media ? media.label : x.id.startsWith('user-') && media ? media.label : full(x) && x.kind === 'tv' ? '站内剧集' : availabilityLabel[availability(x)];
   return `<div class="poster"><span class="poster-fallback" aria-hidden="true">${icon(x.kind === 'tv' ? 'tv' : 'film')}</span>${src ? `<img src="${src}" loading="lazy" alt="" decoding="async">` : ''}<span class="badge${media ? '' : ' muted-badge'}">${esc(label)}</span></div>`;
 }
-function meta(x, details = false) { return [x.year, kindOf(x), ...(details ? [x.duration, ...x.genres || []] : []), ...(x.vod && x.resolution ? [x.resolution] : [])].filter(Boolean).map(esc).join('<span class="dot">·</span>') + (x.score ? `<span class="score">★ ${esc(x.score)}</span>` : ''); }
+// 码率是「糊不糊」的真正决定因素：同样 1080P，800kbps 和 2.2Mbps 观感差很多。
+// 这里把码率并到画质文本后面，低于 1200kbps 明确标「偏糊」，让用户知道该换哪条线路。
+function qualityText(x) {
+  const res = x?.resolution || '';
+  const kbps = Number(x?.bitrate || 0);
+  if (!res) return '';
+  if (!kbps) return res;
+  const mb = kbps >= 1000 ? `${(kbps / 1000).toFixed(1)}M` : `${Math.round(kbps)}k`;
+  return `${res} · ${mb}${kbps < 1200 ? '(偏糊)' : ''}`;
+}
+function meta(x, details = false) { return [x.year, kindOf(x), ...(details ? [x.duration, ...x.genres || []] : []), ...(x.vod && x.resolution ? [qualityText(x)] : [])].filter(Boolean).map(esc).join('<span class="dot">·</span>') + (x.score ? `<span class="score">★ ${esc(x.score)}</span>` : ''); }
 function cards(xs, key = 'full') { return xs.map(x => {
   const playable = x.media?.some(m=>m.key === key);
   const cardTitle = x.online?.provider === 'cntv' ? x.title.replace(/^《[^》]+》\s*\d{8}\s*/, '') : x.title;
@@ -315,7 +325,7 @@ function renderHome() {
   const isHd = x => Math.min(x.width || 0, x.height || 0) >= 1060;
   const pixels = x => (x.width || 0) * (x.height || 0);
   // 画质档位：4K/1440P/1080P 记为 3 档以上，720P=2、480P=1、更低=0，用于「高清优先」排序。
-  const tier = x => { const s = Math.min(x.width || 0, x.height || 0), l = Math.max(x.width || 0, x.height || 0); return l >= 3400 ? 5 : l >= 2400 ? 4 : s >= 1060 ? 3 : s >= 700 ? 2 : s >= 480 ? 1 : 0; };
+  const tier = x => { const s = Math.min(x.width || 0, x.height || 0), l = Math.max(x.width || 0, x.height || 0), k = Number(x.bitrate || 0); const hd = s >= 1060 && (!k || k >= 1200); return l >= 3400 && hd ? 5 : l >= 2400 && hd ? 4 : hd ? 3 : s >= 700 ? 2 : s >= 480 ? 1 : 0; };
   const matchFacet = x =>
     (scrapedFilter.category === 'all' || categoryOf(x) === scrapedFilter.category) &&
     (scrapedFilter.region === 'all' || x.region === scrapedFilter.region) &&
@@ -521,7 +531,7 @@ function detailSources(x) {
     const count = x.media?.length || 0;
     const quality = x.width && x.height ? `，实测 ${x.width}×${x.height}${x.resolution ? `（${esc(x.resolution)}）` : ''}` : '';
     const alts = (x.alt || []).filter(a=>a.id && a.id !== x.id);
-    const altRow = alts.length ? `<section class="detail-section"><h3>备用线路</h3><p class="source-caption">同一部片在其他公开片库也有完整版本。主线路卡顿时可换一条，切换后会重新核验片长与画质。</p><div class="source-row">${alts.map(a=>`<button type="button" class="chip" data-action="vod-alt" data-value="${esc(a.id)}" data-item="${esc(x.id)}">${esc(a.provider)} · ${esc(a.resolution || '未知画质')}</button>`).join('')}</div></section>` : '';
+    const altRow = alts.length ? `<section class="detail-section"><h3>备用线路</h3><p class="source-caption">同一部片在其他公开片库也有完整版本。主线路卡顿时可换一条，切换后会重新核验片长与画质。</p><div class="source-row">${alts.map(a=>`<button type="button" class="chip" data-action="vod-alt" data-value="${esc(a.id)}" data-item="${esc(x.id)}">${esc(a.provider)} · ${esc(qualityText(a) || '未知画质')}</button>`).join('')}</div></section>` : '';
     return `<section class="detail-section"><h3>片源说明</h3>${pickReasonRow(x, alts, count)}<p class="source-caption">来源：${esc(x.sourceProvider)}公开片库接口。已核验首个播放清单为完整正片（${count > 1 ? `共 ${count} 集可切换` : `片长 ${formatTime(x.media?.[0]?.expectedDuration || 0)}`}）${quality}，清单为 HLS 分片，未加密；播放前仍会再次校验片长，不符即拒播。${x.remarks ? ` 来源标注：${esc(x.remarks)}。` : ''}</p><div class="source-row">${x.area ? `<span class="chip">${esc(x.area)}</span>` : ''}${x.lang ? `<span class="chip">${esc(x.lang)}</span>` : ''}${x.director ? `<span class="chip">导演 ${esc(x.director)}</span>` : ''}</div></section>${altRow}`;
   }
   if (x.sourceProvider) return `<section class="detail-section"><h3>视频来源</h3><p class="source-caption">${esc(x.sourceProvider)} · 2026-11-21 本机验证完整期段的实际解码、80% 跳播与片尾。</p><div class="source-row">${url(x.sourcePage) ? platform('来源页面',x.sourcePage) : ''}</div></section>`;
@@ -599,7 +609,7 @@ async function switchVodLine(x, altId) {
     items.delete(x.id); items.set(updated.id, updated);
     rememberVod([updated]); current = updated;
     showDetail(updated.id, updated.media[0].key);
-    toast(`已切换到${data.sourceProvider}${data.resolution ? ` · ${data.resolution}` : ''}`);
+    toast(`已切换到${data.sourceProvider}${data.resolution ? ` · ${qualityText(data)}` : ''}`);
   } catch (error) {
     if (current !== x) return;
     $('player').innerHTML = `<p class="player-note" role="status">${esc(error.message)}</p>`;
@@ -690,8 +700,13 @@ function startMedia(key) {
     // 有 hls.js 就优先用它：Chromium 的 canPlayType 对 HLS 会答 "maybe"，
     // 但不少公开片源的原生解析会直接报 MEDIA_ERR_SRC_NOT_SUPPORTED（error 4），hls.js 反而能放。
     if (hls && window.Hls?.isSupported()) {
-      p.hls = new Hls({maxBufferLength:24,maxMaxBufferLength:48,enableWorker:true});
-      p.hls.on(Hls.Events.MANIFEST_PARSED,play);
+      // capLevelToPlayerSize 默认会把码率档限制在「屏幕能显示的尺寸」，手机上经常因此只吃到最低档，
+      // 看起来比源片还糊。这里关掉它，并在清单解析后直接锁最高档。
+      p.hls = new Hls({maxBufferLength:24,maxMaxBufferLength:48,enableWorker:true,capLevelToPlayerSize:false,startLevel:-1});
+      p.hls.on(Hls.Events.MANIFEST_PARSED,(_,data)=>{
+        try { const n = (data?.levels?.length || p.hls.levels?.length || 0); if (n > 1) p.hls.currentLevel = n - 1; } catch {}
+        play();
+      });
       p.hls.on(Hls.Events.ERROR,(_,data)=>{
         if (p !== player || !data.fatal) return;
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRecovery) { mediaRecovery = true; p.hls?.recoverMediaError(); }
